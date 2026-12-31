@@ -23,7 +23,7 @@ Use for VPS proxy provisioning, 3x-ui administration, VLESS REALITY + Hysteria2,
 ## Master Decision Tree
 
 - **User asks for native Clash + Shadowrocket links/QRs** → `references/3xui-and-subscriptions.md` §1 (Clash gets `subClashPath` URL, Shadowrocket gets `subPath` URL; QRs encode the URL string).
-- **Phone imports subscription but has no internet** → `references/3xui-and-subscriptions.md` §2 + `references/xray-compatibility.md` §1:
+- **Phone imports subscription but has no internet** → `references/3xui-and-subscriptions.md` §1 (Traps & phone selection pitfalls; §2 is only Shadowrocket-specific notes) + `references/xray-compatibility.md` §1:
   1. Check subscription body is real Clash YAML (`proxies:`/`rules:`), not base64 (`okhttp` UA trap).
   2. Check group `PROXY` isn't stuck on cached `DIRECT`.
   3. Check server Xray version MLKEM requirement vs phone client support.
@@ -35,6 +35,7 @@ Use for VPS proxy provisioning, 3x-ui administration, VLESS REALITY + Hysteria2,
 
 ## Golden Quick Checks (Local Bash/Python on Windows)
 
+- **Hermes Python YAML import**: Hermes's bundled Python environment provides `hermes_yaml` (ruamel-based) and **not `import yaml`** (`import yaml` raises `ModuleNotFoundError`). Use `from hermes_yaml import YAML, safe_load, safe_dump` (use `YAML(typ='rt')` with `allow_unicode = True` to preserve comments/formatting when editing existing files).
 - Clash config dir convention in docs: `<CV_DIR>` = `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev`.
 - Never run `pkill -f <pattern>` where `<pattern>` appears literally in the same `bash -c` command (kills own shell). Use bracket pattern `pkill -f '[x]pattern'` or match `/proc/<pid>/exe` links.
 - Never pass multi-MB payloads as command-line arguments on Windows (`WinError 206`); write to a temp file and pass `@<file>`.

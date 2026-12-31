@@ -16,18 +16,18 @@ Avoid all of these before trusting any speed number:
 
 ### Reliable external test endpoints (verify HTTP 200 first — many CDN paths 403/404)
 - Download: `https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb` (large 200 response; run with `-o NUL -w '%{http_code} %{speed_download}' --max-time 10`).
-- Upload: `https://speed.cloudflare.com/__up` with `-X POST --data-binary @<10mb_temp_file>` (HTTP 200).
+- Upload: `https://speed.cloudflare.com/__up` with `-X POST -H "Content-Type: application/octet-stream" --data-binary "@<10mb_temp_file>" -o NUL -w '%{http_code} %{speed_upload}'` (HTTP 200; curl defaults POST Content-Type to form-urlencoded unless header is set; use `-o NUL` on Windows, `-o /dev/null` on POSIX).
 - Measure **1-flow (3 runs — cross-Pacific loss causes wide variance & occasional 10s timeouts), 4-flow and 8-flow concurrent sums**, for both download and upload.
 
 ### Return route diagnosis from VPS back to home WAN
 - Get home WAN IP behind TUN via `curl --noproxy '*' --interface <LAN_IP> https://myip.ipip.net` (China endpoint) from PC.
-- On VPS run `mtr -4 -r -n -c 10 <HOME_IP>` (`mtr` and `tracepath` available by default on Ubuntu cloud images; do not install packages without approval).
+- On VPS run `mtr -4 -r -n -c 10 <HOME_IP>` — check `command -v mtr tracepath` first (`tracepath` from `iputils-tracepath` is often NOT preinstalled on minimal Ubuntu images). If a tool is missing, **do not `apt install` without explicit user approval**: use available `mtr` or `ping -c 10 <HOME_IP>` and note missing optional tools.
 - Interpret: `??? 100%` hops are routers filtering ICMP (normal, not loss). Focus on responding backbone border hops and latency jumps (e.g. public transit AS4837 `219.158.x.x` handing off to Telecom 163 `202.97.x.x` with cross-network loss and ~175ms RTT explains single-TCP congestion-window collapse).
 
 ## 2. What helps vs what does not (benchmarked, not guesswork)
 
 ### Does NOT give real gain (do not waste cycles repeating)
-- **TCP buffer bumps** (`rmem_max`/`wmem_max` 4MB→32MB via `/etc/sysctl.d/*.conf` + `sysctl --system`): single-flow TCP stays governed by RTT and loss, not socket buffer ceiling. Harmless to keep; BBR+fq already enabled by default.
+- **TCP buffer bumps** (`rmem_max`/`wmem_max` 4MB→32MB in a dedicated file such as `/etc/sysctl.d/99-bbr-buffers.conf` applied with `sysctl -p /etc/sysctl.d/99-bbr-buffers.conf` — avoid global `sysctl --system` which re-applies every system sysctl file and can overwrite unrelated services' settings; sysctl changes are state-changing actions requiring user approval): single-flow TCP stays governed by RTT and loss, not socket buffer ceiling. Harmless to keep; BBR+fq already enabled by default.
 - **Port 443 vs port 8443**: no stable difference — both fluctuate with cross-Pacific congestion; random variation misleads single samples.
 - **Enabling `mux` (smux / h2mux multiplexing)** in mihomo: packs flows into one TCP connection → inherits single-flow bottleneck. Keep `mux` OFF.
 - **Wi-Fi + Ethernet aggregation on the same home router**: shares one broadband WAN/IP, cannot add cross-Pacific capacity, and packet reordering hurts TCP. Only genuinely separate ISPs (broadband + 5G hotspot) can aggregate — and IP hopping harms AI account safety unless fronted by a fixed relay IP.
@@ -42,7 +42,7 @@ Keep existing VLESS TCP on 8443 untouched. Hysteria2 runs via its **official bin
 
 ### Server setup (Ubuntu, root)
 1. Download latest official `apernet/hysteria` release binary `hysteria-linux-amd64` to `/usr/local/hy2-server/hysteria`, `chmod 755`.
-2. Generate 10-year self-signed cert (bare IP has no Let's Encrypt domain): `openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 3650 -subj '/CN=www.bing.com'`.
+2. Generate 10-year self-signed cert with SAN (bare IP has no Let's Encrypt domain; include SAN for modern TLS SNI matching even alongside `skip-cert-verify`): `openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 3650 -subj '/CN=www.bing.com' -addext 'subjectAltName=DNS:www.bing.com'` (`chmod 600 key.pem`, run inside `/usr/local/hy2-server` or adjust paths to match config).
 3. Write `/usr/local/hy2-server/config.yaml` (`chmod 600`, random strong `auth_pw` and `obfs_pw`):
 ```yaml
 listen: :8444
@@ -56,9 +56,6 @@ obfs:
 auth:
   type: password
   password: <AUTH_PASSWORD>
-bandwidth:
-  up: 500 mbps
-  down: 500 mbps
 ignoreClientBandwidth: true
 quic:
   initStreamReceiveWindow: 8388608
@@ -66,10 +63,14 @@ quic:
   initConnReceiveWindow: 20971520
   maxConnReceiveWindow: 20971520
   maxIdleTimeout: 30s
-  keepAlivePeriod: 10s
 ```
 - **Config syntax trap**: for `auth.type: password`, `password` must be a **single scalar string**, NOT a YAML list (`- pw` causes FATAL `'auth.password' expected type 'string'`). Lists/maps belong to other auth modes (`userpass`).
-- Set `ignoreClientBandwidth: true` so server-side `bandwidth` settings do not constrain client pacing (tested better with mihomo client).
+- **Bandwidth & congestion semantics (per official Hysteria 2 docs — do not mix up direction)**:
+  - Server `bandwidth.up` is **server uplink (server → client = client download)**, and server `bandwidth.down` is client upload.
+  - Server `bandwidth` values only apply to **Brutal** congestion control and **have no effect on BBR/Reno**.
+  - `ignoreClientBandwidth: true` makes **both sides ignore client `bandwidth` hints** and use their local non-Brutal congestion controller (`congestion.type`, default `bbr` — BBR runs dynamically with no fixed-rate cap). Because server `bandwidth` only applies to Brutal, omit the `bandwidth` block here rather than leaving dead config.
+  - **`quic.keepAlivePeriod` is client-only**: verified in official `app/cmd/server.go` `serverConfigQUIC` struct (only window sizes, `maxIdleTimeout`, `maxIncomingStreams`, `disablePathMTUDiscovery`, `disableStatelessReset` exist). Putting it in server YAML does not error, it is **silently ignored** — never include it in server config.
+  - Alternative **Brutal mode** (fixed-rate aggressive pacing): omit `ignoreClientBandwidth` on server, and set `bandwidth: {up: <ul>, down: <dl>}` on client (e.g. `up: 50 mbps, down: 150 mbps`) so negotiation uses `min(client, server)` cap. Warning: setting Brutal bandwidth **above physical cross-Pacific capacity backfires** into self-induced congestion and disconnects — start conservative and step up by measurement.
 - Create systemd unit `hy2-server.service` (`ExecStart=/usr/local/hy2-server/hysteria server -c /usr/local/hy2-server/config.yaml`, `Restart=always`, `LimitNOFILE=1048576`), `systemctl daemon-reload && systemctl enable --now hy2-server`. Check `systemctl is-active` and `ss -ulnp` for UDP 8444. Verify UDP 8444 is allowed by provider cloud firewall (test from client).
 
 ### Client (mihomo / Clash Verge) proxy entry
@@ -90,7 +91,26 @@ Group `PROXY` (`select`): put `hy2-node` first and `vless-tcp-backup` second. Ke
 - If user strictly wants **3x-ui native** subscription links only, keep giving native VLESS links and note native 3x-ui Xray backend cannot serve Hysteria2 — do not mix silently.
 - If user wants the Hysteria2+TCP bundle in one subscription: a tiny static HTTP service on a separate TCP port (with random unguessable path token, root-only file storage, systemd auto-start) can return:
   - Clash YAML (with both `hy2` and `vless` entries) when `User-Agent` contains `clash`/`mihomo`/`stash`/`verge`;
-  - base64 of `hy2://<urlenc_auth>@<VPS_IP>:8444/?obfs=salamander&obfs-password=<urlenc_obfs>&sni=www.bing.com&insecure=1#hy2-name` plus existing `vless://` link for Shadowrocket/other UAs.
+  - base64 of `hy2_uri(...)` output plus existing `vless://` link for Shadowrocket/other UAs. Build `hy2://` URIs with `urllib.parse.quote(..., safe='')` (NOT `quote_plus` or default `urlencode` — spaces become `+` and raw `+` decodes to space, causing auth timeout on strong random passwords!):
+
+```python
+import ipaddress, urllib.parse
+
+def hy2_uri(auth_pw, obfs_pw, host, port=8444, name='hy2-name', sni='www.bing.com', insecure=1):
+    try:
+        if ipaddress.ip_address(host).version == 6:
+            host_part = f'[{host}]'
+        else:
+            host_part = host
+    except ValueError:
+        host_part = host
+    q = urllib.parse.urlencode(
+        {'obfs': 'salamander', 'obfs-password': obfs_pw, 'sni': sni, 'insecure': str(insecure)},
+        quote_via=urllib.parse.quote, safe='',
+    )
+    return f"hy2://{urllib.parse.quote(auth_pw, safe='')}@{host_part}:{int(port)}/?{q}#{urllib.parse.quote(name, safe='')}"
+```
+  Verify round-trip in Python (`parts = urllib.parse.urlsplit(uri)` → `urllib.parse.unquote(parts.username) == auth_pw` and `urllib.parse.parse_qs(parts.query)['obfs-password'][0] == obfs_pw`) especially when passwords contain `+`, space, `%`, `#`, or `@`.
 - On iPhone Shadowrocket: import that subscription URL, select the `hy2` node (`Allow Insecure` must be on — `insecure=1` sets it). Test first on Wi-Fi; cellular 4G/5G carrier UDP policies vary. DNS has no fake-ip issue when client `redir-host` / remote resolution is used.
 
 ### Documentation & rollback hygiene

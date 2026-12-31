@@ -11,7 +11,7 @@ dns:
   enable: true
   ipv6: false
   enhanced-mode: redir-host
-  listen: :53
+  listen: 127.0.0.1:53
   prefer-h3: false
   respect-rules: true
   use-hosts: true
@@ -27,12 +27,16 @@ dns:
     - 223.5.5.5
     - 119.29.29.29
 ```
+- **`listen: 127.0.0.1:53` vs `:53`**: binding `:53` (`0.0.0.0` + `::`) exposes an unauthenticated DNS resolver on all LAN interfaces (and can collide with Internet Connection Sharing / other local DNS daemons on UDP 53). Prefer `127.0.0.1:53` (verified passing `verge-mihomo -t`); when TUN is enabled, mihomo's TUN `dns-hijack` still redirects system DNS queries into mihomo's internal DNS engine even with loopback listen. If startup logs show UDP 53 bind conflict, check `netstat -ano -p udp` for PID holding `:53` or omit `listen` to use TUN DNS hijack only.
 - **Why `respect-rules: true` is mandatory here**: with `MATCH,PROXY` rules, DoH requests to `nameserver` go through `PROXY` and exit from VPS to public resolvers, returning clean unpolluted IPs. Setting `respect-rules: false` while keeping domestic DoH (`doh.pub`, `alidns`) in `nameserver` causes **DNS poisoning** on domains like `chatgpt.com` (resolves to Meta range e.g. `31.13.75.x` instead of Cloudflare `104.18.x.x`).
 - **Why protocol switch keeps DNS behavior**: DNS resolution belongs to mihomo's `dns` module, independent of whether `PROXY` selects VLESS TCP or Hysteria2. DoH follows `PROXY` via `respect-rules: true` — switching `PROXY` group also switches which tunnel carries DNS. If Hysteria2 (UDP) is completely blocked on a network, DoH stalls too; switching back to VLESS TCP backup restores both node and DNS together.
 - **DNS & detection validation**:
-  - Active `<CV_DIR>/clash-verge.yaml` `dns.enhanced-mode` == `redir-host` (no `fake-ip`).
-  - PowerShell `Resolve-DnsName chatgpt.com -Type A` returns real public IPs (e.g. `104.18.x.x`, `172.64.x.x`), never `198.18.x.x` (fake-ip) or `31.13.x.x` (poisoned).
-  - mihomo pipe `GET /dns/query?name=chatgpt.com&type=A` returns `Answer` type 1 records.
+  - Active `<CV_DIR>/clash-verge.yaml` `dns.enhanced-mode` == `redir-host` (no `fake-ip`) and `dns.respect-rules` == `true`.
+  - **Test mihomo's resolver explicitly** (works in both TUN on and system-proxy-only / TUN-off modes):
+    - PowerShell `Resolve-DnsName chatgpt.com -Type A -Server 127.0.0.1` (requires `dns.listen` on `127.0.0.1:53` or `:53`). Specifying `-Server 127.0.0.1` forces the query to mihomo's local listener.
+    - **Trap of bare `Resolve-DnsName chatgpt.com` (without `-Server`)**: Windows queries NIC-configured DNS. When **TUN is OFF** (and NIC DNS is router `192.168.x.1`), that queries router/ISP DNS directly and **never touches mihomo's `dns:` module** — so misconfigured mihomo DNS can falsely pass (or ISP poisoning falsely blame mihomo). Only treat bare `Resolve-DnsName` as mihomo's check when TUN is ON with active `dns-hijack` (or NIC DNS explicitly `127.0.0.1`).
+    - mihomo pipe `GET /dns/query?` + `urlencode({'name': domain, 'type': 'A'})` via `pipe_request` (returns `Answer` type 1 records).
+  - Expected result check: IPs are real public addresses — **not** `198.18.0.0/15` fake-ip and **not** known poisoned answers like Meta `31.13.x.x`. Do not hardcode only `104.18.x.x`/`172.64.x.x` — Cloudflare and other CDNs have many legitimate ranges; cross-check with DoH JSON answers for the same domain if unsure.
 
 ## 2. Diagnosing "DNS 未检出" (e.g. ping0 `/env`) with evidence
 
@@ -43,8 +47,9 @@ Never assert blindly either "your DNS is broken" or "the site is broken" — mea
    - ping0's backend lists resolver IPs that reached its authoritative DNS; empty list renders `<div class="ed-row-fail-text">未检出</div>`.
    - Card itself still gets green ✓ and overall score `100 / 安全 / 异常 0` unless cross-checks `xc.dns_blackhole` or `xc.dns_ip_country` fail.
 2. **Prove site-side vs client-side fault using DoH JSON `Status` codes**:
-   - Query `https://1.1.1.1/dns-query?name=d.ping0.cc&type=A` and `https://dns.google/resolve?name=d.ping0.cc&type=A` (and domestic `https://doh.pub/dns-query?name=...&type=A`) with header `accept: application/dns-json` (`-k` or curl HTTP if direct TLS blocked).
-   - `Status`: `0` = NOERROR, `2` = SERVFAIL, `3` = NXDOMAIN. Test both direct (`--noproxy '*'`) and via proxy (`-x http://127.0.0.1:7897`), and compare with main `ping0.cc` (`Status=0`). If `d.ping0.cc` returns `Status=2` while main domain and all client domains resolve fine, report evidence plainly (ping0's test DNS fault) and explain it does not affect real connectivity.
+   - Query `https://cloudflare-dns.com/dns-query?name=d.ping0.cc&type=A`, `https://dns.google/resolve?name=d.ping0.cc&type=A` and domestic `https://doh.pub/dns-query?name=...&type=A` with header `accept: application/dns-json` (Cloudflare JSON API hostname `cloudflare-dns.com` verified returning HTTP 200 JSON with full TLS cert verification ON).
+   - **NEVER pass `-k` (`--insecure`) or fall back to plaintext `http://` for DNS-pollution verification**: skipping TLS verification lets the exact on-path poisoner you are testing for forge `Status: 0` + fake `Answer` responses and pass your check! If direct DoH TLS fails (`curl --noproxy '*' ...` fails), record "direct DoH TLS unreachable" as the finding and run the DoH query **through the verified proxy** (`curl -x http://127.0.0.1:<mixed_port> ...`) instead of downgrading TLS security.
+   - `Status`: `0` = NOERROR, `2` = SERVFAIL, `3` = NXDOMAIN. Test both direct (`--noproxy '*'`) and via proxy (`-x http://127.0.0.1:<mixed_port>`), and compare with main `ping0.cc` (`Status=0`). If `d.ping0.cc` (or its random probe subdomains) returns `Status=2` consistently across independent public resolvers while main domain and all client domains resolve fine, report evidence plainly (site-side authoritative DNS fault) and explain it does not affect real connectivity. Note `d.ping0.cc`'s root `A` record itself can legitimately change over time (`Status=0` vs `Status=2`) — rely on live cross-resolver comparison, never a hardcoded expected `Status` value.
 3. **Headless browser trap (`browser_exec` uses HeadlessChrome)**:
    - ping0's IPv4/IPv6 cards depend on Cloudflare Turnstile captcha widget which stalls in headless mode → **both IPv4 and DNS cards show `未检出`** while MultiGeo and WebRTC show the real IP and score stays 100.
    - Never use headless `IPv4 未检出` as evidence that connection or system DNS is broken. Also note `TUN` or local mihomo listener makes `nslookup` show `Server: UnKnown Address: 198.18.0.2` (normal when mihomo listens on 53).
