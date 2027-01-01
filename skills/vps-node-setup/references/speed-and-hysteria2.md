@@ -38,7 +38,7 @@ Avoid all of these before trusting any speed number:
 
 ## 3. Deploying standalone Hysteria2 alongside 3x-ui (non-invasive, IP unchanged)
 
-Keep existing VLESS TCP on 8443 untouched. Hysteria2 runs via its **official binary** (Xray does not run Hysteria2 natively) as an independent systemd service.
+Keep existing VLESS TCP on 8443 untouched. **2027-01 update — preferred path:** Xray 26.3.27 serves Hysteria2 natively (`protocol: hysteria`, `network: hysteria`, `hysteriaSettings.version: 2`) as a 3x-ui inbound; it is visible in the panel, hot-reloads without killing VLESS, and feeds the native subscription (with `hosts.allowInsecure` for self-signed certs). See `native-hysteria2-and-tun-dns.md` §1–§2. The standalone **official binary** recipe below remains the fallback (older Xray cores / rollback).
 
 ### Server setup (Ubuntu, root)
 1. Download latest official `apernet/hysteria` release binary `hysteria-linux-amd64` to `/usr/local/hy2-server/hysteria`, `chmod 755`.
@@ -85,10 +85,10 @@ quic:
   obfs: salamander
   obfs-password: <OBFS_PASSWORD>
 ```
-Group `PROXY` (`select`): put `hy2-node` first and `vless-tcp-backup` second. Keep VLESS TCP node in group as fallback for UDP-restricted networks. **Never switch the main Clash subscription URL away from native 3x-ui unless delivering this Hysteria2 bundle** (Hysteria2 is not native to 3x-ui's Xray subscription).
+Group `PROXY` (`select`): put `hy2-node` first and `vless-tcp-backup` second. Keep VLESS TCP node in group as fallback for UDP-restricted networks. **Never switch the main Clash subscription URL away from native 3x-ui unless delivering this separate bundle** — note (2027-01) a native 3x-ui subscription CAN now include the Hysteria2 node when a native `hysteria` inbound is attached to the client (prefer that, see `native-hysteria2-and-tun-dns.md`).
 
 ### Delivering Hysteria2 to Shadowrocket / phones (choice tradeoff)
-- If user strictly wants **3x-ui native** subscription links only, keep giving native VLESS links and note native 3x-ui Xray backend cannot serve Hysteria2 — do not mix silently.
+- If user strictly wants **3x-ui native** subscription links only: with Xray 26.3.27 add a native `hysteria` inbound and attach the client (native sub then carries both nodes, `PROXY` defaults to VLESS so click hy2 once); only on older Xray cores tell the user native backend cannot serve Hysteria2 — do not mix silently.
 - If user wants the Hysteria2+TCP bundle in one subscription: a tiny static HTTP service on a separate TCP port (with random unguessable path token, root-only file storage, systemd auto-start) can return:
   - Clash YAML (with both `hy2` and `vless` entries) when `User-Agent` contains `clash`/`mihomo`/`stash`/`verge`;
   - base64 of `hy2_uri(...)` output plus existing `vless://` link for Shadowrocket/other UAs. Build `hy2://` URIs with `urllib.parse.quote(..., safe='')` (NOT `quote_plus` or default `urlencode` — spaces become `+` and raw `+` decodes to space, causing auth timeout on strong random passwords!):

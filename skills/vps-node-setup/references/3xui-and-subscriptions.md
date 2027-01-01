@@ -70,6 +70,13 @@ After fetching `clash_url` over the **public** URL (never `127.0.0.1` when build
 - mihomo accepts `support-x25519mlkem768` inside `reality-opts` (and top-level).
 - **`store-selected` cross-profile cache**: Clash remembers outbound selection **by group name** (`PROXY`). If user previously picked `DIRECT`, a new profile with group `PROXY` can inherit `DIRECT` and have no proxied internet. Instruct user to select node in `PROXY`, or in file-based configs use a unique group name containing only the node.
 
+### Panel UI map (3x-ui 3.13, verified from embedded frontend JS)
+
+- Inbound row: **「导出链接」 exports single-node share links** (`vless://`, `hysteria2://`) — NOT an HTTP subscription URL. 「订阅设置」 is the global Settings page.
+- **Clients page**: client detail/edit modal top info section has link rows — standard / `JSON` / **`CLASH` (`Clash / Mihomo`)** badge — each with copy/download/QR buttons. Bulk-select client → top **「订阅链接」** modal → **「订阅 URL」** column = general subscription URL. Client QR modal (`二维码 — <email>`) has tabs for subscription + each node link (`vless`, `hysteria2`) with its own QR. The edit modal's 「链接」 tab is only third-party external links — empty is normal.
+- A client attached to 2 inbounds gets BOTH nodes in every subscription link (`PROXY` group = `[vless, hy2, DIRECT]`; VLESS is first → new Clash import defaults to VLESS, click hy2 once; `store-selected` remembers).
+- **Shadowrocket must use the general `subPath` URL** (base64 links; verified `Shadowrocket/...` UA returns `vless://` + `hysteria2://...obfs=salamander&insecure=1`). Never give it the `CLASH` row / `subClashPath` — returns Clash YAML for every UA.
+
 ### Delivering QRs properly (and why naive QRs fail)
 - A **subscription QR** should simply encode the subscription URL string.
 - It only works when scanned **inside the app's subscription entry**: Shadowrocket home scan (accepts subscription URL) or Clash「从 URL 添加订阅」旁扫码 / URL paste. Scanning with WeChat/phone camera just opens a web page; a Clash「扫节点码」expecting `vless://` rejects subscription URLs. Always state this one-line instruction alongside the QR.

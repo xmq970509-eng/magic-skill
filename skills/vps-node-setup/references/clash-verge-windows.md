@@ -309,6 +309,8 @@ tun:
 ```
 Then perform the full `taskkill /F` + relaunch GUI sequence.
 
+**2027-01 caveat — Merge tun keys are overridden by `config.yaml`:** `route-exclude-address` (Merge-only key) survived, but `strict-route` / `dns-hijack` written in Merge were reverted to `<CV_DIR>/config.yaml` values after a GUI relaunch. To make those TUN fields effective, patch `<CV_DIR>/config.yaml` `tun` (backup first) and verify runtime `<CV_DIR>/clash-verge.yaml` `tun` — see `native-hysteria2-and-tun-dns.md` §3 (and never `DisableSmartNameResolution`).
+
 ### Verification after restart
 1. Runtime `<CV_DIR>/clash-verge.yaml` `tun:` block contains `route-exclude-address` with `<VPS_IP>/32` and `enable: true` (if TUN enabled).
 2. PowerShell `Find-NetRoute -RemoteIPAddress <VPS_IP>` shows InterfaceAlias of physical NIC (`以太网`) / NextHop physical gateway (`192.168.x.1`), not `Meta`.
